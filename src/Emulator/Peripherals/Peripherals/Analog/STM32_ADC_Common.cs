@@ -786,9 +786,22 @@ namespace Antmicro.Renode.Peripherals.Analog
             var commonConfigurationRegister = new DoubleWordRegister(this)
                 .WithReservedBits(0, 16)
                 .WithValueField(16, 2, name: "CKMODE") // no actual logic, since we do not handle clock in this model
-                .WithTaggedFlag("VREFEN", 22)
-                .WithTaggedFlag("TSEN", 23)
-                .WithReservedBits(25, 7);
+                // Internal channel paths are always connected in this model, the enable bits are only stored
+                .WithFlag(22, name: "VREFEN")
+                .WithFlag(23, name: "TSEN")
+                .WithReservedBits(26, 6);
+
+            if(hasLegacyCfgr1Layout && hasChannelSequence)
+            {
+                // G0, C0
+                commonConfigurationRegister
+                    .WithFlag(25, name: "LFMEN");
+            }
+            else
+            {
+                commonConfigurationRegister
+                    .WithReservedBits(25, 1);
+            }
 
             if(hasPrescaler)
             {
@@ -804,7 +817,7 @@ namespace Antmicro.Renode.Peripherals.Analog
             if(hasVbatPin)
             {
                 commonConfigurationRegister
-                    .WithTaggedFlag("VBATEN", 24);
+                    .WithFlag(24, name: "VBATEN");
             }
             else
             {
