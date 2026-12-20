@@ -126,7 +126,7 @@ namespace Antmicro.Renode.Peripherals.DMA
             {
                 return channels[channelNo].ReadDoubleWord(offset);
             }
-            this.Log(LogLevel.Error, "Could not read from offset 0x{0:X} nor read from channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels);
+            this.Log(LogLevel.Error, "Could not read from offset 0x{0:X} nor read from channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels - 1);
             return 0;
         }
 
@@ -141,7 +141,7 @@ namespace Antmicro.Renode.Peripherals.DMA
                 channels[channelNo].WriteDoubleWord(offset, value);
                 return;
             }
-            this.Log(LogLevel.Error, "Could not write to offset 0x{0:X} nor write to channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels);
+            this.Log(LogLevel.Error, "Could not write to offset 0x{0:X} nor write to channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels - 1);
         }
 
         public void OnGPIO(int number, bool value)
@@ -191,7 +191,7 @@ namespace Antmicro.Renode.Peripherals.DMA
         {
             var shifted = offset - (long)Registers.Channel1Configuration;
             channel = (int)(shifted / ShiftBetweenChannels);
-            if(channel < 0 || channel > numberOfChannels)
+            if(channel < 0 || channel >= numberOfChannels)
             {
                 return false;
             }
