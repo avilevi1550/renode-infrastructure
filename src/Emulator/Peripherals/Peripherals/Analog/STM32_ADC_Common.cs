@@ -49,7 +49,7 @@ namespace Antmicro.Renode.Peripherals.Analog
     //    *hasDifferentialMode  Specifies whether this has differential mode. The differential mode register is tagged but its
     //                          value is not used by the model.
     //    *samplingTime ------- Specifies from the SamplingTime enum how the sampling time registers are defined. These registers
-    //                          are tagged but their value are not used by the model.
+    //                          are read/write but their values are not used by the model.
     //    *dualMode ----------- Indicates if there is a secondary ADC that can work in dual mode.
     //    hasLinearityCalibration - Specifies whether the ADC supports linear calibration procedure.
     //    *injectedChannels --- Specifies whether injected channels are supported (auto-injection, external trigger, queuing, JQOVF not implemented).
@@ -1139,7 +1139,7 @@ namespace Antmicro.Renode.Peripherals.Analog
             if(samplingTime == SamplingTime.OneForAll)
             {
                 registers.Add((long)Registers.SamplingTime, new DoubleWordRegister(this)
-                    .WithTag("SMP", 0, 3)
+                    .WithValueField(0, 3, name: "SMP")
                     .WithReservedBits(3, 29)
                 );
             }
@@ -1149,14 +1149,11 @@ namespace Antmicro.Renode.Peripherals.Analog
                  * to select SMP1 or SMP2.
                  */
                 var smpr = new DoubleWordRegister(this)
-                    .WithTag("SMP1", 0, 3)
+                    .WithValueField(0, 3, name: "SMP1")
                     .WithReservedBits(3, 1)
-                    .WithTag("SMP2", 4, 3)
-                    .WithReservedBits(7, 1);
-                for(int i = 0; i < ADCChannelCount; i++)
-                {
-                    smpr.Tag($"SMPSEL{i}", 8 + i, 1);
-                }
+                    .WithValueField(4, 3, name: "SMP2")
+                    .WithReservedBits(7, 1)
+                    .WithFlags(8, ADCChannelCount, name: "SMPSEL");
                 smpr.Reserved(32 - (24 - ADCChannelCount), 24 - ADCChannelCount);
                 registers.Add((long)Registers.SamplingTime, smpr);
             }
@@ -1168,7 +1165,7 @@ namespace Antmicro.Renode.Peripherals.Analog
 
                 for(int i = 0; i < ADCChannelCount && i < 10; i++)
                 {
-                    smpr1.Tag($"SMP{i}", 3 * i, 3);
+                    smpr1.WithValueField(3 * i, 3, name: $"SMP{i}");
                 }
                 var reservedBitsEntries = ADCChannelCount > 10 ? 0 : (10 - ADCChannelCount);
                 var reservedBitsWidth = 2 + reservedBitsEntries * 3;
@@ -1177,7 +1174,7 @@ namespace Antmicro.Renode.Peripherals.Analog
 
                 for(int i = 10; i < ADCChannelCount; i++)
                 {
-                    smpr2.Tag($"SMP{i}", 3 * (i - 10), 3);
+                    smpr2.WithValueField(3 * (i - 10), 3, name: $"SMP{i}");
                 }
                 reservedBitsEntries = ADCChannelCount > 20 ? 0 : (20 - ADCChannelCount);
                 reservedBitsWidth = 2 + reservedBitsEntries * 3;
