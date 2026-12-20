@@ -201,6 +201,16 @@ namespace Antmicro.Renode.Peripherals.Analog
             }
         }
 
+        private void UpdateChannelConfig()
+        {
+            // Channel configuration is applied immediately in this model
+            if(channelConfigReadyFlag != null)
+            {
+                channelConfigReadyFlag.Value = true;
+                UpdateInterrupts();
+            }
+        }
+
         private void UpdateInterrupts()
         {
             var irq = false;
@@ -214,6 +224,10 @@ namespace Antmicro.Renode.Peripherals.Analog
             irq |= endOfConversionFlag.Value && endOfConversionInterruptEnable.Value;
             irq |= endOfSequenceFlag.Value && endOfSequenceInterruptEnable.Value;
             irq |= adcOverrunFlag.Value && adcOverrunInterruptEnable.Value;
+            if(channelConfigReadyFlag != null)
+            {
+                irq |= channelConfigReadyFlag.Value && channelConfigReadyInterruptEnable.Value;
+            }
             if(hasChannelInjection)
             {
                 irq |= endOfConversionInjectedFlag.Value && endOfConversionInjectedInterruptEnable.Value;
@@ -477,7 +491,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 .WithFlag(4, out adcOverrunFlag, FieldMode.Read | FieldMode.WriteOneToClear, name: "OVR")
                 .WithFlags(7, WatchdogCount, out analogWatchdogFlags, FieldMode.Read | FieldMode.WriteOneToClear, name: "AWD")
                 .WithReservedBits(7 + WatchdogCount, 3 - WatchdogCount)
-                .WithReservedBits(13, 19)
+                .WithReservedBits(14, 18)
                 .WithWriteCallback((_, __) => UpdateInterrupts());
 
             var interruptEnableRegister = new DoubleWordRegister(this)
@@ -488,8 +502,21 @@ namespace Antmicro.Renode.Peripherals.Analog
                 .WithFlag(4, out adcOverrunInterruptEnable, name: "OVRIE")
                 .WithFlags(7, WatchdogCount, out analogWatchdogsInterruptEnable, name: "AWDIE")
                 .WithReservedBits(7 + WatchdogCount, 3 - WatchdogCount)
-                .WithReservedBits(13, 19)
+                .WithReservedBits(14, 18)
                 .WithWriteCallback((_, __) => UpdateInterrupts());
+
+            if(hasChannelSequence && hasChannelSelect)
+            {
+                isrRegister
+                    .WithFlag(13, out channelConfigReadyFlag, FieldMode.Read | FieldMode.WriteOneToClear, name: "CCRDY");
+                interruptEnableRegister
+                    .WithFlag(13, out channelConfigReadyInterruptEnable, name: "CCRDYIE");
+            }
+            else
+            {
+                isrRegister.WithReservedBits(13, 1);
+                interruptEnableRegister.WithReservedBits(13, 1);
+            }
 
             if(hasCalibration)
             {
@@ -612,7 +639,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 if(!hasChannelInjection)
                 {
                     configurationRegister1
-                        .WithFlag(21, name: "CHSELRMOD"); // no actual logic, but software expects to read the value back
+                        .WithFlag(21, writeCallback: (_, __) => UpdateChannelConfig(), name: "CHSELRMOD"); // no sequencing logic, but software expects to read the value back
                 }
             }
             else
@@ -800,6 +827,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                            valueProviderCallback: (id, __) => channelSelected[id],
                            writeCallback: (id, _, val) => { this.Log(LogLevel.Debug, "Channel {0} enable set as {1}", id, val); channelSelected[id] = val; })
                     .WithReservedBits(ADCChannelCount, 32 - ADCChannelCount)
+                    .WithWriteCallback((_, __) => UpdateChannelConfig())
                 );
             }
 
@@ -1111,6 +1139,8 @@ namespace Antmicro.Renode.Peripherals.Analog
         private IFlagRegisterField adcRegulatorEnable;
 
         private IFlagRegisterField adcOverrunFlag;
+        private IFlagRegisterField channelConfigReadyFlag;
+        private IFlagRegisterField channelConfigReadyInterruptEnable;
         private IFlagRegisterField overrunMode;
         private IFlagRegisterField continuous;
         private IFlagRegisterField waitFlag;
