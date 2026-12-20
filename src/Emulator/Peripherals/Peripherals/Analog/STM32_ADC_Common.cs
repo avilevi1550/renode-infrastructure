@@ -753,9 +753,35 @@ namespace Antmicro.Renode.Peripherals.Analog
                 configurationRegister1.WithReservedBits(hasChannelSequence ? 4 : 2, 1);
             }
 
-            var configurationRegister2 = new DoubleWordRegister(this)
-                .WithReservedBits(0, 30)
-                .WithTag("CKMODE", 30, 2);
+            // ADC_CFGR1 layout without a power register: F0, G0, C0
+            var hasLegacyCfgr1Layout = hasChannelSelect && !hasPowerRegister;
+
+            var configurationRegister2 = new DoubleWordRegister(this);
+            if(hasLegacyCfgr1Layout && hasChannelSequence)
+            {
+                // G0, C0: oversampler fields are stored but oversampling is not modeled
+                configurationRegister2
+                    .WithFlag(0, name: "OVSE")
+                    .WithReservedBits(1, 1)
+                    .WithValueField(2, 3, name: "OVSR")
+                    .WithValueField(5, 4, name: "OVSS")
+                    .WithFlag(9, name: "TOVS")
+                    .WithReservedBits(10, 19)
+                    .WithFlag(29, name: "LFTRIG")
+                    .WithValueField(30, 2, name: "CKMODE");
+            }
+            else if(hasLegacyCfgr1Layout)
+            {
+                configurationRegister2
+                    .WithReservedBits(0, 30)
+                    .WithValueField(30, 2, name: "CKMODE");
+            }
+            else
+            {
+                configurationRegister2
+                    .WithReservedBits(0, 30)
+                    .WithTag("CKMODE", 30, 2);
+            }
 
             var commonConfigurationRegister = new DoubleWordRegister(this)
                 .WithReservedBits(0, 16)
