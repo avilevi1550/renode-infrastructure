@@ -59,7 +59,16 @@ namespace Antmicro.Renode.Peripherals.Analog
     //    hasScanDirection ---- Specifies whether the ADC supports descending sequence scanning.
     //
     // * - Feature is either partially implemented, or not at all.
-    public abstract class STM32_ADC_Common : IKnownSize, IProvidesRegisterCollection<DoubleWordRegisterCollection>, IDoubleWordPeripheral, IWordPeripheral, IADC
+    //
+    // External trigger of regular conversions:
+    //     externalEventFrequency > 0 - external trigger events (EXTEN != 0) and continuous mode are mocked with a periodic
+    //                                  thread running at the given frequency, EXTSEL and the GPIO inputs are ignored.
+    //     externalEventFrequency = 0 - external trigger events come from GPIO inputs, the input number being the
+    //                                  hardware trigger index (TRGx) selected with EXTSEL, e.g. `timer3: TRGO -> adc@3`.
+    //                                  The edge is selected with EXTEN. In continuous mode the next sequence starts
+    //                                  as soon as the data of the previous one has been read.
+    //                                  GPIO triggers are only supported on ADCs with the ADC_CFGR1 layout (hasChannelSelect).
+    public abstract class STM32_ADC_Common : IKnownSize, IProvidesRegisterCollection<DoubleWordRegisterCollection>, IDoubleWordPeripheral, IWordPeripheral, IADC, IGPIOReceiver
     {
         public STM32_ADC_Common(IMachine machine, double referenceVoltage, uint externalEventFrequency, int dmaChannel, IDMA dmaPeripheral,
             int watchdogCount, bool hasCalibration, int channelCount, bool hasPrescaler,
@@ -120,7 +129,10 @@ namespace Antmicro.Renode.Peripherals.Analog
             this.referenceVoltage = referenceVoltage;
             this.externalEventFrequency = externalEventFrequency;
 
-            samplingThread = machine.ObtainManagedThread(StartSampling, externalEventFrequency);
+            if(externalEventFrequency > 0)
+            {
+                samplingThread = machine.ObtainManagedThread(StartSampling, externalEventFrequency);
+            }
             channelSelected = new bool[ADCChannelCount];
             Reset();
 
@@ -139,8 +151,54 @@ namespace Antmicro.Renode.Peripherals.Analog
             enabled = false;
             externalTrigger = false;
             sequenceInProgress = false;
+            continuousRestartPending = false;
             sequenceCounter = 0;
-            samplingThread.Stop();
+            Array.Clear(externalTriggerInputs, 0, externalTriggerInputs.Length);
+            samplingThread?.Stop();
+        }
+
+        public void OnGPIO(int number, bool value)
+        {
+            if(number < 0 || number >= externalTriggerInputs.Length)
+            {
+                this.Log(LogLevel.Warning, "External trigger input {0} is out of range", number);
+                return;
+            }
+
+            var previousValue = externalTriggerInputs[number];
+            externalTriggerInputs[number] = value;
+            if(previousValue == value)
+            {
+                return;
+            }
+
+            if(samplingThread != null || externalTriggerSelection == null)
+            {
+                this.Log(LogLevel.Debug, "Ignoring external trigger input {0}, hardware triggers are not supported in this configuration", number);
+                return;
+            }
+
+            if(!enabled || !startFlag.Value || !externalTrigger || (int)externalTriggerSelection.Value != number)
+            {
+                return;
+            }
+
+            var edge = externalTriggerEdge.Value;
+            var risingEdgeDetected = value && (edge == ExternalTriggerEdge.Rising || edge == ExternalTriggerEdge.Both);
+            var fallingEdgeDetected = !value && (edge == ExternalTriggerEdge.Falling || edge == ExternalTriggerEdge.Both);
+            if(!risingEdgeDetected && !fallingEdgeDetected)
+            {
+                return;
+            }
+
+            if(continuous.Value && (sequenceInProgress || continuousRestartPending))
+            {
+                // In continuous mode only the first trigger starts conversions, later ones are ignored
+                return;
+            }
+
+            this.Log(LogLevel.Noisy, "External trigger {0} received", number);
+            StartSampling();
         }
 
         public uint ReadDoubleWord(long offset)
@@ -320,7 +378,18 @@ namespace Antmicro.Renode.Peripherals.Analog
                 currentChannel = 0;
                 sequenceCounter = 0;
                 sequenceInProgress = false;
+                continuousRestartPending = false;
                 return;
+            }
+
+            if(continuousRestartPending)
+            {
+                continuousRestartPending = false;
+                if(!sequenceInProgress)
+                {
+                    StartSampling();
+                    return;
+                }
             }
 
             if(sequenceInProgress)
@@ -421,8 +490,17 @@ namespace Antmicro.Renode.Peripherals.Analog
                 this.Log(LogLevel.Debug, "No more channels enabled");
                 endOfSequenceFlag.Value = true;
                 sequenceCounter = 0;
-                startFlag.Value = false;
                 sequenceInProgress = false;
+                if(samplingThread != null || (!externalTrigger && !continuous.Value))
+                {
+                    // ADSTART stays set in continuous and external trigger modes until ADSTP is issued
+                    startFlag.Value = false;
+                }
+                else if(continuous.Value)
+                {
+                    // Next sequence starts once the last conversion of this one has been read
+                    continuousRestartPending = true;
+                }
             }
         }
 
@@ -480,7 +558,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                 .WithFlag(1, out endOfSamplingFlag, FieldMode.Read | FieldMode.WriteOneToClear, name: "EOSMP")
                 .WithFlag(2, out endOfConversionFlag, FieldMode.Read | FieldMode.WriteOneToClear,  writeCallback: (_, val) =>
                     {
-                        if(val && sequenceInProgress)
+                        if(val && (sequenceInProgress || continuousRestartPending))
                         {
                             // Clearing the End Of Conversion flag triggers next conversion
                             // This function call must be delayed to avoid deadlock on registers access
@@ -577,21 +655,20 @@ namespace Antmicro.Renode.Peripherals.Analog
                 // When fully configurable channel sequencer is available, the SCANDIR and RES fields are swapped
                 .WithEnumField<DoubleWordRegister, Resolution>(hasChannelSequence ? 2 : 3, 2, out resolution, name: "RES")
                 .WithEnumField<DoubleWordRegister, Align>(5, 1, out align, name: "ALIGN")
-                .WithTag("EXTSEL", 6, 2)
                 .WithReservedBits(9, 1)
-                .WithValueField(10, 2, writeCallback: (_, val) =>
+                .WithEnumField<DoubleWordRegister, ExternalTriggerEdge>(10, 2, out externalTriggerEdge, writeCallback: (_, val) =>
                     {
-                        // On hardware it is possible to configure on which edge should the trigger fire
-                        // This Peripheral mocks external trigger using `externalEventFrequency`, so we only distinguish between manual/external trigger
-                        externalTrigger = (val > 0);
+                        // With `externalEventFrequency` > 0 external trigger is mocked, so only manual/external trigger is distinguished
+                        externalTrigger = (val != ExternalTriggerEdge.Disabled);
                     }, name: "EXTEN")
                 .WithFlag(12, out overrunMode, name: "OVRMOD")
                 .WithFlag(13, out continuous, writeCallback: (prevVal, val) =>
                     {
                         if(!val)
                         {
-                            samplingThread.Stop();
+                            samplingThread?.Stop();
                             sequenceInProgress = false;
+                            continuousRestartPending = false;
                         }
                         else if(startFlag.Value && !prevVal)
                         {
@@ -605,6 +682,19 @@ namespace Antmicro.Renode.Peripherals.Analog
                 .WithFlag(22, out analogWatchdogSingleChannel, name: "AWDSGL")
                 .WithFlag(23, out analogWatchdogEnable, name: "AWDEN")
                 .WithValueField(26, 5, out analogWatchdogChannel, name: "AWDCH");
+
+            if(hasChannelSelect)
+            {
+                // ADC_CFGR1 layout (F0, G0, C0, WBA): EXTSEL[2:0] at bits 8:6
+                configurationRegister1
+                    .WithValueField(6, 3, out externalTriggerSelection, name: "EXTSEL");
+            }
+            else
+            {
+                // ADC_CFGR layouts differ between series (e.g. EXTSEL[3:0] at bits 9:6 on F3, EXTSEL[4:0] at bits 9:5 on L5/H7)
+                configurationRegister1
+                    .WithTag("EXTSEL", 6, 2);
+            }
 
             if(hasChannelInjection)
             {
@@ -713,14 +803,15 @@ namespace Antmicro.Renode.Peripherals.Analog
                         {
                             if(val)
                             {
-                                if(externalTrigger || continuous.Value)
+                                if(samplingThread != null && (externalTrigger || continuous.Value))
                                 {
                                     samplingThread.Start();
                                 }
-                                else
+                                else if(!externalTrigger)
                                 {
                                     StartSampling();
                                 }
+                                // Otherwise wait for a hardware trigger on GPIO input
                             }
                         },name: "ADSTART")
                     // Reading one from below field would mean that command is in progress. This is never the case in this model
@@ -728,8 +819,10 @@ namespace Antmicro.Renode.Peripherals.Analog
                         {
                             if(val)
                             {
-                                samplingThread.Stop();
+                                samplingThread?.Stop();
                                 sequenceInProgress = false;
+                                continuousRestartPending = false;
+                                startFlag.Value = false;
                             }
                         }, name: "ADSTP")
                     .WithFlag(28, out adcRegulatorEnable, name: "ADVREGEN")
@@ -793,7 +886,7 @@ namespace Antmicro.Renode.Peripherals.Analog
                     {
                         endOfConversionFlag.Value = false;
                         // This function call must be delayed to avoid deadlock on registers access
-                        if(sequenceInProgress)
+                        if(sequenceInProgress || continuousRestartPending)
                         {
                             machine.LocalTimeSource.ExecuteInNearestSyncedState((___) => SampleNextChannel());
                         }
@@ -1165,6 +1258,9 @@ namespace Antmicro.Renode.Peripherals.Analog
         private bool externalTrigger;
         private bool sequenceInProgress;
         private bool awaitingConversion;
+        private bool continuousRestartPending;
+        private IValueRegisterField externalTriggerSelection;
+        private IEnumRegisterField<ExternalTriggerEdge> externalTriggerEdge;
         private IFlagRegisterField startInjectionFlag;
         private IValueRegisterField injectedSequenceLength;
         private int injectedSequenceCounter;
@@ -1172,6 +1268,7 @@ namespace Antmicro.Renode.Peripherals.Analog
         private IValueRegisterField[] analogWatchdogHighValues;
         private IValueRegisterField[] analogWatchdogLowValues;
         private readonly bool[] channelSelected;
+        private readonly bool[] externalTriggerInputs = new bool[NumberOfExternalTriggerInputs];
         private readonly IValueRegisterField[] regularSequence = new IValueRegisterField[MaximumSequenceLength];
         private readonly IValueRegisterField[] injectedSequence = new IValueRegisterField[MaximumInjectedSequenceLength];
         private readonly IValueRegisterField[] injectedData = new IValueRegisterField[MaximumInjectedSequenceLength];
@@ -1190,6 +1287,7 @@ namespace Antmicro.Renode.Peripherals.Analog
         private readonly int WatchdogCount;
         private readonly bool hasChannelInjection;
         private const int MaximumSequenceLength = 16;
+        private const int NumberOfExternalTriggerInputs = 8;
         private const int MaximumInjectedSequenceLength = 4;
 
         public enum SamplingTime
@@ -1213,6 +1311,14 @@ namespace Antmicro.Renode.Peripherals.Analog
             Bits8_12  = 0b10,
             Bits6_8   = 0b11,
             Min       = 0b11, // Keep alias in second place to display Bits6_8 name when dumping Resolution value
+        }
+
+        private enum ExternalTriggerEdge
+        {
+            Disabled = 0,
+            Rising   = 1,
+            Falling  = 2,
+            Both     = 3,
         }
 
         private enum ScanDirection
