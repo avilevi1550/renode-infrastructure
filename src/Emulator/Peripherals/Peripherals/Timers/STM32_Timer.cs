@@ -82,17 +82,27 @@ namespace Antmicro.Renode.Peripherals.Timers
                     }
                 }
 
-                if(updateInterruptEnable.Value && repetitionsLeft == 0)
+                var updateEventObserved = updateInterruptEnable.Value || IsTriggerOutputSourcedBy(MasterMode.Update);
+                if(updateEventObserved && repetitionsLeft == 0)
                 {
                     // 2 of central-aligned modes should raise IRQ only on overflow/underflow, hence it happens 2 times less often
                     var centerAlignedUnbalancedMode = (centerAlignedMode.Value == CenterAlignedMode.CenterAligned1) || (centerAlignedMode.Value == CenterAlignedMode.CenterAligned2);
                     repetitionsLeft = 1u + (uint)repetitionCounter.Value * (centerAlignedUnbalancedMode ? 2u : 1u);
-                    UpdateInterrupts();
+                    if(updateInterruptEnable.Value)
+                    {
+                        UpdateInterrupts();
+                    }
+                    PulseTriggerOutputs(MasterMode.Update);
                 }
 
                 if(repetitionsLeft > 0)
                 {
                     repetitionsLeft--;
+                }
+
+                if(Mode == WorkMode.OneShot)
+                {
+                    UpdateTriggerOutputLevels();
                 }
             };
 
@@ -163,14 +173,14 @@ namespace Antmicro.Renode.Peripherals.Timers
                     .WithFlag(7, out autoReloadPreloadEnable, name: "Auto-reload preload enable (APRE)")
                     .WithTag("Clock Division (CKD)", 8, 2)
                     .WithReservedBits(10, 22)
-                    .WithWriteCallback((_, __) => { UpdateCaptureCompareTimers(); UpdateInterrupts(); })
+                    .WithWriteCallback((_, __) => { UpdateCaptureCompareTimers(); UpdateInterrupts(); UpdateTriggerOutputLevels(); })
                 },
                 {(long)Registers.Control2, new DoubleWordRegister(this)
                     .WithTaggedFlag("Capture/compare preloaded control (CCPC)", 0)
                     .WithReservedBits(1, 1)
                     .WithTaggedFlag("Capture/compare control update selection (CCUS)", 2)
                     .WithTaggedFlag("Capture/compare DMA selection (CCDS)", 3)
-                    .WithTag("Master mode selection (MMS)", 4, 2)
+                    .WithEnumField(4, 3, out masterModeSelection, name: "Master mode selection (MMS)")
                     .WithFlag(7, out timerInput1Selection, name: "TI1 selection (TI1S)")
                     .WithTaggedFlag("Output Idle state 1 (OC1 output) (OIS1)", 8)
                     .WithTaggedFlag("Output Idle state 1 (OC1N output) (OIS1N)", 9)
@@ -179,7 +189,15 @@ namespace Antmicro.Renode.Peripherals.Timers
                     .WithTaggedFlag("Output Idle state 3 (OC3 output) (OIS3)", 12)
                     .WithTaggedFlag("Output Idle state 3 (OC3N output) (OIS3N)", 13)
                     .WithTaggedFlag("Output Idle state 4 (OC4 output) (OIS4)", 14)
-                    .WithReservedBits(15, 17)
+                    .WithReservedBits(15, 5)
+                    .WithEnumField(20, 4, out masterModeSelection2, name: "Master mode selection 2 (MMS2)")
+                    .WithReservedBits(24, 8)
+                    .WithWriteCallback((_, __) =>
+                    {
+                        WarnOnUnsupportedMasterMode(masterModeSelection.Value, nameof(TRGO));
+                        WarnOnUnsupportedMasterMode(masterModeSelection2.Value, nameof(TRGO2));
+                        UpdateTriggerOutputLevels();
+                    })
                 },
                 {(long)Registers.SlaveModeControl, new DoubleWordRegister(this)
                     .WithEnumField<DoubleWordRegister, SlaveModeSelection>(0, 3, out slaveModeSelection, writeCallback: (_, val) => {
@@ -201,6 +219,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                         {
                             Enabled = enableRequested && autoReloadValue > 0;
                         }
+                        UpdateTriggerOutputLevels();
                     }, name: "Slave mode selection (SMS)")
                     .WithTaggedFlag("OCREF clear selection (OCCS)", 3)
                     .WithEnumField(4, 3, out triggerSelection, name: "Trigger Selection (TS)")
@@ -264,6 +283,10 @@ namespace Antmicro.Renode.Peripherals.Timers
                 {(long)Registers.EventGeneration, new DoubleWordRegister(this)
                     .WithFlag(0, FieldMode.WriteOneToClear, writeCallback: (_, val) =>
                     {
+                        if(val)
+                        {
+                            PulseTriggerOutputs(MasterMode.Reset);
+                        }
                         if(updateDisable.Value)
                         {
                             return;
@@ -290,6 +313,10 @@ namespace Antmicro.Renode.Peripherals.Timers
                             {
                                 channels[i].Timer.Value = Value;
                             }
+                        }
+                        if(val)
+                        {
+                            PulseTriggerOutputs(MasterMode.Update);
                         }
                     }, name: "Update generation (UG)")
                     .WithTag("Capture/compare 1 generation (CC1G)", 1, 1)
@@ -367,7 +394,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                         }
                     }, valueProviderCallback: _ => autoReloadValue, name: "Auto-reload value (ARR)")
                     .WithReservedBits(timerCounterLengthInBits, 32 - timerCounterLengthInBits)
-                    .WithWriteCallback((_, __) => UpdateInterrupts())
+                    .WithWriteCallback((_, __) => { UpdateInterrupts(); UpdateTriggerOutputLevels(); })
                 },
                 {(long)Registers.RepetitionCounter, new DoubleWordRegister(this)
                     .WithValueField(0, 8, out repetitionCounter, name: "Repetition counter (TIM1_RCR)")
@@ -561,6 +588,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                 channels[i].Reset();
             }
             UpdateInterrupts();
+            UpdateTriggerOutputLevels();
         }
 
         [DefaultInterrupt]
@@ -575,6 +603,12 @@ namespace Antmicro.Renode.Peripherals.Timers
         public GPIO CommutationInterrupt { get; } = new GPIO();
 
         public GPIO CaptureCompareInterrupt { get; } = new GPIO();
+
+        // Trigger output (TRGO), selected by CR2.MMS
+        public GPIO TRGO { get; } = new GPIO();
+
+        // Second trigger output of advanced-control timers (TRGO2), selected by CR2.MMS2
+        public GPIO TRGO2 { get; } = new GPIO();
 
         public IReadOnlyDictionary<int, IGPIO> Connections => connections;
 
@@ -648,6 +682,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             }
 
             Value = 0;
+            PulseTriggerOutputs(MasterMode.Reset);
             if(!triggerInterruptFlag.Value && triggerInterruptEnable.Value)
             {
                 triggerInterruptFlag.Value = true;
@@ -659,6 +694,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         {
             var gatedSignal = channels[tiSource].Polarity.Value ? !value : value;
             Enabled = gatedSignal && enableRequested && autoReloadValue > 0;
+            UpdateTriggerOutputLevels();
         }
 
         private void HandleTriggerMode(int tiSource, bool value)
@@ -671,12 +707,47 @@ namespace Antmicro.Renode.Peripherals.Timers
             if(value && !Enabled)
             {
                 Enabled = enableRequested && autoReloadValue > 0;
+                UpdateTriggerOutputLevels();
             }
         }
 
         private bool CheckTriggerSelect(int tiSource)
         {
             return (triggerSelection.Value == TriggerSelection.TimerInput1 && tiSource == 0) || (triggerSelection.Value == TriggerSelection.TimerInput2 && tiSource == 1);
+        }
+
+        private bool IsTriggerOutputSourcedBy(MasterMode mode)
+        {
+            return masterModeSelection.Value == mode || masterModeSelection2.Value == mode;
+        }
+
+        private void PulseTriggerOutputs(MasterMode mode)
+        {
+            if(masterModeSelection.Value == mode)
+            {
+                TRGO.Blink();
+            }
+            if(masterModeSelection2.Value == mode)
+            {
+                TRGO2.Blink();
+            }
+        }
+
+        private void UpdateTriggerOutputLevels()
+        {
+            // In Enable mode the trigger output follows the counter enable signal (CNT_EN),
+            // pulse modes keep the output low between events
+            TRGO.Set(masterModeSelection.Value == MasterMode.Enable && Enabled);
+            TRGO2.Set(masterModeSelection2.Value == MasterMode.Enable && Enabled);
+        }
+
+        private void WarnOnUnsupportedMasterMode(MasterMode mode, string output)
+        {
+            if(mode == MasterMode.Reset || mode == MasterMode.Enable || mode == MasterMode.Update)
+            {
+                return;
+            }
+            this.Log(LogLevel.Warning, "{0}: master mode {1} is not supported, the output will stay low", output, mode);
         }
 
         private void UpdateCaptureCompareTimers()
@@ -786,6 +857,8 @@ namespace Antmicro.Renode.Peripherals.Timers
         private readonly IEnumRegisterField<TriggerSelection> triggerSelection;
         private readonly IEnumRegisterField<SlaveModeSelection> slaveModeSelection;
         private readonly IEnumRegisterField<CenterAlignedMode> centerAlignedMode;
+        private readonly IEnumRegisterField<MasterMode> masterModeSelection;
+        private readonly IEnumRegisterField<MasterMode> masterModeSelection2;
         private readonly IValueRegisterField repetitionCounter;
         private readonly DoubleWordRegisterCollection registers;
         private readonly CaptureCompareChannel[] channels = new CaptureCompareChannel[NumberOfCCChannels];
@@ -917,6 +990,19 @@ namespace Antmicro.Renode.Peripherals.Timers
             CenterAligned1 = 1,   // Up and down alternatively, compare interrupt flag set only when counting down
             CenterAligned2 = 2,   // Up and down alternatively, compare interrupt flag set only when counting up
             CenterAligned3 = 3,   // Up and down alternatively, compare interrupt flag set on both up/down counting
+        }
+
+        // MMS uses values 0-7, MMS2 of advanced-control timers uses values 0-15
+        private enum MasterMode
+        {
+            Reset        = 0,  // UG bit or slave mode controller reset is used as trigger output
+            Enable       = 1,  // Counter enable signal (CNT_EN) is used as trigger output
+            Update       = 2,  // Update event is used as trigger output
+            ComparePulse = 3,  // Pulse when CC1IF is to be set
+            Compare1     = 4,  // OC1REF is used as trigger output
+            Compare2     = 5,  // OC2REF is used as trigger output
+            Compare3     = 6,  // OC3REF is used as trigger output
+            Compare4     = 7,  // OC4REF is used as trigger output
         }
 
         private enum OutputCompareMode

@@ -47,7 +47,10 @@ namespace Antmicro.Renode.Peripherals.DMA
                 interruptStatus.DefineFlagField(j * 4 + 2, FieldMode.Read,
                     valueProviderCallback: _ => channels[j].HalfTransfer,
                     name: $"Half transfer flag for channel {j} (HTIF{j})");
-                interruptStatus.Tag($"Transfer error flag for channel {j} (TEIF{j})", j * 4 + 3, 1);
+                // The model never produces transfer errors
+                interruptStatus.DefineFlagField(j * 4 + 3, FieldMode.Read,
+                    valueProviderCallback: _ => false,
+                    name: $"Transfer error flag for channel {j} (TEIF{j})");
 
                 interruptFlagClear.DefineFlagField(j * 4 + 0, FieldMode.Write,
                     writeCallback: (_, val) =>
@@ -69,9 +72,8 @@ namespace Antmicro.Renode.Peripherals.DMA
                             return;
                         }
                         channels[j].TransferComplete = false;
-                        channels[j].GlobalInterrupt = false;
                     },
-                    name: $"Transfer complete flag clear for channel {j} (CTEIF{j})");
+                    name: $"Transfer complete flag clear for channel {j} (CTCIF{j})");
                 interruptFlagClear.DefineFlagField(j * 4 + 2, FieldMode.Write,
                     writeCallback: (_, val) =>
                     {
@@ -80,10 +82,10 @@ namespace Antmicro.Renode.Peripherals.DMA
                             return;
                         }
                         channels[j].HalfTransfer = false;
-                        channels[j].GlobalInterrupt = false;
                     },
                     name: $"Half transfer flag clear for channel {j} (CHTIF{j})");
-                interruptFlagClear.Tag($"Transfer error flag clear for channel {j} (CTEIF{j})", j * 4 + 3, 1);
+                interruptFlagClear.DefineFlagField(j * 4 + 3, FieldMode.Write,
+                    name: $"Transfer error flag clear for channel {j} (CTEIF{j})");
             }
 
             var channelSelection = new DoubleWordRegister(this)
@@ -126,7 +128,7 @@ namespace Antmicro.Renode.Peripherals.DMA
             {
                 return channels[channelNo].ReadDoubleWord(offset);
             }
-            this.Log(LogLevel.Error, "Could not read from offset 0x{0:X} nor read from channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels);
+            this.Log(LogLevel.Error, "Could not read from offset 0x{0:X} nor read from channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels - 1);
             return 0;
         }
 
@@ -141,7 +143,7 @@ namespace Antmicro.Renode.Peripherals.DMA
                 channels[channelNo].WriteDoubleWord(offset, value);
                 return;
             }
-            this.Log(LogLevel.Error, "Could not write to offset 0x{0:X} nor write to channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels);
+            this.Log(LogLevel.Error, "Could not write to offset 0x{0:X} nor write to channel {1}, the channel has to be in range 0-{2}", offset, channelNo, numberOfChannels - 1);
         }
 
         public void OnGPIO(int number, bool value)
@@ -191,7 +193,7 @@ namespace Antmicro.Renode.Peripherals.DMA
         {
             var shifted = offset - (long)Registers.Channel1Configuration;
             channel = (int)(shifted / ShiftBetweenChannels);
-            if(channel < 0 || channel > numberOfChannels)
+            if(channel < 0 || channel >= numberOfChannels)
             {
                 return false;
             }
@@ -224,28 +226,32 @@ namespace Antmicro.Renode.Peripherals.DMA
                 var registersMap = new Dictionary<long, DoubleWordRegister>();
                 registersMap.Add((long)ChannelRegisters.ChannelConfiguration + (number * ShiftBetweenChannels), new DoubleWordRegister(parent)
                     .WithFlag(0, out channelEnable,
-                        writeCallback: (_, val) =>
+                        writeCallback: (oldVal, val) =>
                         {
-                            if(!val)
+                            // Only the 0 -> 1 transition starts a memory-sourced transfer;
+                            // rewriting CCR of an already enabled channel does not.
+                            if(!val || oldVal)
                             {
                                 return;
                             }
+                            // Enabling a channel starts from the programmed addresses
+                            currentPeripheralAddress = peripheralAddress.Value;
+                            currentMemoryAddress = memoryAddress.Value;
                             if(memoryToMemory.Value || transferDirection.Value == TransferDirection.MemoryToPeripheral)
                             {
                                 DoTransfer();
                             }
-                        },
-                        valueProviderCallback: _ => false, name: "Channel enable (EN)")
+                        }, name: "Channel enable (EN)")
                     .WithFlag(1, out transferCompleteInterruptEnable, name: "Transfer complete interrupt enable (TCIE)")
                     .WithFlag(2, out halfTransferInterruptEnable, name: "Half transfer interrupt enable (HTIE)")
-                    .WithTag("Transfer error interrupt enable (TEIE)", 3, 1)
+                    .WithFlag(3, name: "Transfer error interrupt enable (TEIE)")
                     .WithEnumField(4, 1, out transferDirection, name: "Data transfer direction (DIR)")
                     .WithFlag(5, out circularMode, name: "Circular mode (CIRC)")
                     .WithFlag(6, out peripheralIncrementMode, name: "Peripheral increment mode (PINC)")
                     .WithFlag(7, out memoryIncrementMode, name: "Memory increment mode (MINC)")
                     .WithEnumField(8, 2, out peripheralTransferType, name: "Peripheral size (PSIZE)")
                     .WithEnumField(10, 2, out memoryTransferType, name: "Memory size (MSIZE)")
-                    .WithTag("Priority level (PL)", 12, 2)
+                    .WithValueField(12, 2, name: "Priority level (PL)")
                     .WithFlag(14, out memoryToMemory, name: "Memory-to-memory mode (MEM2MEM)")
                     .WithReservedBits(15, 17)
                     .WithWriteCallback(
@@ -343,12 +349,12 @@ namespace Antmicro.Renode.Peripherals.DMA
                 // a peripheral.
                 if(transferDirection.Value == TransferDirection.PeripheralToMemory)
                 {
-                    var toCopy = (uint)dataCount.Value;
+                    var toCopy = (uint)dataCount.Value * DataUnitSize;
+                    var previousDataCount = dataCount.Value;
                     // In peripheral-to-memory mode, only copy one data unit. Otherwise, do the whole block.
                     if(!memoryToMemory.Value)
                     {
-                        toCopy = Math.Max((uint)SizeToType(memoryTransferType.Value),
-                            (uint)SizeToType(peripheralTransferType.Value));
+                        toCopy = DataUnitSize;
                         dataCount.Value -= 1;
                     }
                     else
@@ -360,12 +366,19 @@ namespace Antmicro.Renode.Peripherals.DMA
                         memoryTransferType.Value);
                     currentPeripheralAddress = response.ReadAddress.Value;
                     currentMemoryAddress = response.WriteAddress.Value;
-                    HalfTransfer = dataCount.Value <= originalDataCount / 2;
-                    TransferComplete = dataCount.Value == 0;
+                    // HTIF and TCIF are only ever set here; software clears them through IFCR.
+                    if(previousDataCount > originalDataCount / 2 && dataCount.Value <= originalDataCount / 2)
+                    {
+                        HalfTransfer = true;
+                    }
+                    if(dataCount.Value == 0)
+                    {
+                        TransferComplete = true;
+                    }
                 }
                 else // 1-bit field, so we handle both possible values
                 {
-                    IssueCopy(memoryAddress.Value, peripheralAddress.Value, (uint)dataCount.Value,
+                    IssueCopy(memoryAddress.Value, peripheralAddress.Value, (uint)dataCount.Value * DataUnitSize,
                         memoryIncrementMode.Value, peripheralIncrementMode.Value, memoryTransferType.Value,
                         peripheralTransferType.Value);
                     dataCount.Value = 0;
@@ -399,6 +412,10 @@ namespace Antmicro.Renode.Peripherals.DMA
                 );
                 return parent.engine.IssueCopy(request);
             }
+
+            // NDT counts data units, the DMA engine expects the size in bytes
+            private uint DataUnitSize => Math.Max((uint)SizeToType(memoryTransferType.Value),
+                (uint)SizeToType(peripheralTransferType.Value));
 
             private TransferType SizeToType(TransferSize size)
             {
