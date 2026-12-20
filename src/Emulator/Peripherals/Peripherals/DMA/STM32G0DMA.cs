@@ -47,7 +47,10 @@ namespace Antmicro.Renode.Peripherals.DMA
                 interruptStatus.DefineFlagField(j * 4 + 2, FieldMode.Read,
                     valueProviderCallback: _ => channels[j].HalfTransfer,
                     name: $"Half transfer flag for channel {j} (HTIF{j})");
-                interruptStatus.Tag($"Transfer error flag for channel {j} (TEIF{j})", j * 4 + 3, 1);
+                // The model never produces transfer errors
+                interruptStatus.DefineFlagField(j * 4 + 3, FieldMode.Read,
+                    valueProviderCallback: _ => false,
+                    name: $"Transfer error flag for channel {j} (TEIF{j})");
 
                 interruptFlagClear.DefineFlagField(j * 4 + 0, FieldMode.Write,
                     writeCallback: (_, val) =>
@@ -81,7 +84,8 @@ namespace Antmicro.Renode.Peripherals.DMA
                         channels[j].HalfTransfer = false;
                     },
                     name: $"Half transfer flag clear for channel {j} (CHTIF{j})");
-                interruptFlagClear.Tag($"Transfer error flag clear for channel {j} (CTEIF{j})", j * 4 + 3, 1);
+                interruptFlagClear.DefineFlagField(j * 4 + 3, FieldMode.Write,
+                    name: $"Transfer error flag clear for channel {j} (CTEIF{j})");
             }
 
             var channelSelection = new DoubleWordRegister(this)
@@ -237,14 +241,14 @@ namespace Antmicro.Renode.Peripherals.DMA
                         }, name: "Channel enable (EN)")
                     .WithFlag(1, out transferCompleteInterruptEnable, name: "Transfer complete interrupt enable (TCIE)")
                     .WithFlag(2, out halfTransferInterruptEnable, name: "Half transfer interrupt enable (HTIE)")
-                    .WithTag("Transfer error interrupt enable (TEIE)", 3, 1)
+                    .WithFlag(3, name: "Transfer error interrupt enable (TEIE)")
                     .WithEnumField(4, 1, out transferDirection, name: "Data transfer direction (DIR)")
                     .WithFlag(5, out circularMode, name: "Circular mode (CIRC)")
                     .WithFlag(6, out peripheralIncrementMode, name: "Peripheral increment mode (PINC)")
                     .WithFlag(7, out memoryIncrementMode, name: "Memory increment mode (MINC)")
                     .WithEnumField(8, 2, out peripheralTransferType, name: "Peripheral size (PSIZE)")
                     .WithEnumField(10, 2, out memoryTransferType, name: "Memory size (MSIZE)")
-                    .WithTag("Priority level (PL)", 12, 2)
+                    .WithValueField(12, 2, name: "Priority level (PL)")
                     .WithFlag(14, out memoryToMemory, name: "Memory-to-memory mode (MEM2MEM)")
                     .WithReservedBits(15, 17)
                     .WithWriteCallback(
