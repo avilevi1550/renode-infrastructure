@@ -224,9 +224,11 @@ namespace Antmicro.Renode.Peripherals.DMA
                 var registersMap = new Dictionary<long, DoubleWordRegister>();
                 registersMap.Add((long)ChannelRegisters.ChannelConfiguration + (number * ShiftBetweenChannels), new DoubleWordRegister(parent)
                     .WithFlag(0, out channelEnable,
-                        writeCallback: (_, val) =>
+                        writeCallback: (oldVal, val) =>
                         {
-                            if(!val)
+                            // Only the 0 -> 1 transition starts a memory-sourced transfer;
+                            // rewriting CCR of an already enabled channel does not.
+                            if(!val || oldVal)
                             {
                                 return;
                             }
@@ -234,8 +236,7 @@ namespace Antmicro.Renode.Peripherals.DMA
                             {
                                 DoTransfer();
                             }
-                        },
-                        valueProviderCallback: _ => false, name: "Channel enable (EN)")
+                        }, name: "Channel enable (EN)")
                     .WithFlag(1, out transferCompleteInterruptEnable, name: "Transfer complete interrupt enable (TCIE)")
                     .WithFlag(2, out halfTransferInterruptEnable, name: "Half transfer interrupt enable (HTIE)")
                     .WithTag("Transfer error interrupt enable (TEIE)", 3, 1)
