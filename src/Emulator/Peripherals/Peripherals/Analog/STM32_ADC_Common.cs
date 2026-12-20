@@ -952,7 +952,14 @@ namespace Antmicro.Renode.Peripherals.Analog
 
             BuildWatchdogRegisters(registers, hasSeparateThresholdRegisters);
 
-            if(hasCalibration)
+            if(hasLegacyCfgr1Layout && hasChannelSequence)
+            {
+                // G0, C0: calibration factor at a different offset, written back by STM32Cube HAL after calibration
+                registers.Add((long)Registers.CalibrationFactorG0, new DoubleWordRegister(this)
+                    .WithValueField(0, 7, name: "CALFACT")
+                    .WithReservedBits(7, 25));
+            }
+            else if(hasCalibration)
             {
                 registers.Add((long)Registers.CalibrationFactor, new DoubleWordRegister(this)
                     .WithValueField(0, 7, name: "CALFACT")
@@ -1396,6 +1403,7 @@ namespace Antmicro.Renode.Peripherals.Analog
             DifferentialMode       = 0xB0, // ADC_DIFSEL
             WatchdogLowThreshold2  = 0xB0, // ADC_LTR2
             WatchdogHighThreshold2 = 0xB4, // ADC_HTR2
+            CalibrationFactorG0    = 0xB4, // ADC_CALFACT on G0 and C0
             WatchdogLowThreshold3  = 0xB8, // ADC_LTR3
             WatchdogHighThreshold3 = 0xBC, // ADC_HTR3
             // Gap intended
