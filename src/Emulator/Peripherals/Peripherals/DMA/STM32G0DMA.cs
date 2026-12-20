@@ -346,13 +346,12 @@ namespace Antmicro.Renode.Peripherals.DMA
                 // a peripheral.
                 if(transferDirection.Value == TransferDirection.PeripheralToMemory)
                 {
-                    var toCopy = (uint)dataCount.Value;
+                    var toCopy = (uint)dataCount.Value * DataUnitSize;
                     var previousDataCount = dataCount.Value;
                     // In peripheral-to-memory mode, only copy one data unit. Otherwise, do the whole block.
                     if(!memoryToMemory.Value)
                     {
-                        toCopy = Math.Max((uint)SizeToType(memoryTransferType.Value),
-                            (uint)SizeToType(peripheralTransferType.Value));
+                        toCopy = DataUnitSize;
                         dataCount.Value -= 1;
                     }
                     else
@@ -376,7 +375,7 @@ namespace Antmicro.Renode.Peripherals.DMA
                 }
                 else // 1-bit field, so we handle both possible values
                 {
-                    IssueCopy(memoryAddress.Value, peripheralAddress.Value, (uint)dataCount.Value,
+                    IssueCopy(memoryAddress.Value, peripheralAddress.Value, (uint)dataCount.Value * DataUnitSize,
                         memoryIncrementMode.Value, peripheralIncrementMode.Value, memoryTransferType.Value,
                         peripheralTransferType.Value);
                     dataCount.Value = 0;
@@ -410,6 +409,10 @@ namespace Antmicro.Renode.Peripherals.DMA
                 );
                 return parent.engine.IssueCopy(request);
             }
+
+            // NDT counts data units, the DMA engine expects the size in bytes
+            private uint DataUnitSize => Math.Max((uint)SizeToType(memoryTransferType.Value),
+                (uint)SizeToType(peripheralTransferType.Value));
 
             private TransferType SizeToType(TransferSize size)
             {
