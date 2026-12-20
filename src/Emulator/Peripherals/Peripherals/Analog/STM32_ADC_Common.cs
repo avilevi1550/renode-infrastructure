@@ -303,8 +303,19 @@ namespace Antmicro.Renode.Peripherals.Analog
                     awaitingConversion = true;
                     return;
                 }
-                this.Log(LogLevel.Warning, "Issued a start event before the last sequence finished");
-                return;
+                if(samplingThread != null)
+                {
+                    this.Log(LogLevel.Warning, "Issued a start event before the last sequence finished");
+                    return;
+                }
+                // Conversions of the model advance only when the data register is read. On hardware the sequence
+                // would have finished long before the next trigger, so convert the remaining channels now,
+                // which raises the overrun flag if the data was not read in the meantime
+                this.Log(LogLevel.Debug, "Finishing the previous sequence before the next trigger, data was not read");
+                while(sequenceInProgress)
+                {
+                    SampleNextChannel();
+                }
             }
 
             sequenceInProgress = true;
@@ -396,6 +407,11 @@ namespace Antmicro.Renode.Peripherals.Analog
             {
                 uint sample = GetSampleFromChannel(currentChannel);
                 WarnOnTooBigValue(currentChannel, (double)sample / 1e3); // µV to mV
+                if(endOfConversionFlag.Value)
+                {
+                    // Previous data was not read, with OVRMOD=0 it is kept and the new conversion is lost
+                    adcOverrunFlag.Value = true;
+                }
                 if(!adcOverrunFlag.Value || overrunMode.Value)
                 {
                     data.Value = ClampSample(sample, data.Width);
@@ -412,10 +428,6 @@ namespace Antmicro.Renode.Peripherals.Analog
                             this.Log(LogLevel.Debug, "Analog watchdog {0} flag raised for value {1} on channel {2}", i, data.Value, currentChannel);
                         }
                     }
-                }
-                if(endOfConversionFlag.Value)
-                {
-                    adcOverrunFlag.Value = true;
                 }
                 endOfConversionFlag.Value = true;
                 this.Log(LogLevel.Debug, "Sampled channel {0}", currentChannel);
