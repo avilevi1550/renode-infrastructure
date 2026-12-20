@@ -69,9 +69,8 @@ namespace Antmicro.Renode.Peripherals.DMA
                             return;
                         }
                         channels[j].TransferComplete = false;
-                        channels[j].GlobalInterrupt = false;
                     },
-                    name: $"Transfer complete flag clear for channel {j} (CTEIF{j})");
+                    name: $"Transfer complete flag clear for channel {j} (CTCIF{j})");
                 interruptFlagClear.DefineFlagField(j * 4 + 2, FieldMode.Write,
                     writeCallback: (_, val) =>
                     {
@@ -80,7 +79,6 @@ namespace Antmicro.Renode.Peripherals.DMA
                             return;
                         }
                         channels[j].HalfTransfer = false;
-                        channels[j].GlobalInterrupt = false;
                     },
                     name: $"Half transfer flag clear for channel {j} (CHTIF{j})");
                 interruptFlagClear.Tag($"Transfer error flag clear for channel {j} (CTEIF{j})", j * 4 + 3, 1);
@@ -345,6 +343,7 @@ namespace Antmicro.Renode.Peripherals.DMA
                 if(transferDirection.Value == TransferDirection.PeripheralToMemory)
                 {
                     var toCopy = (uint)dataCount.Value;
+                    var previousDataCount = dataCount.Value;
                     // In peripheral-to-memory mode, only copy one data unit. Otherwise, do the whole block.
                     if(!memoryToMemory.Value)
                     {
@@ -361,8 +360,15 @@ namespace Antmicro.Renode.Peripherals.DMA
                         memoryTransferType.Value);
                     currentPeripheralAddress = response.ReadAddress.Value;
                     currentMemoryAddress = response.WriteAddress.Value;
-                    HalfTransfer = dataCount.Value <= originalDataCount / 2;
-                    TransferComplete = dataCount.Value == 0;
+                    // HTIF and TCIF are only ever set here; software clears them through IFCR.
+                    if(previousDataCount > originalDataCount / 2 && dataCount.Value <= originalDataCount / 2)
+                    {
+                        HalfTransfer = true;
+                    }
+                    if(dataCount.Value == 0)
+                    {
+                        TransferComplete = true;
+                    }
                 }
                 else // 1-bit field, so we handle both possible values
                 {
