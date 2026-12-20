@@ -234,6 +234,9 @@ namespace Antmicro.Renode.Peripherals.DMA
                             {
                                 return;
                             }
+                            // Enabling a channel starts from the programmed addresses
+                            currentPeripheralAddress = peripheralAddress.Value;
+                            currentMemoryAddress = memoryAddress.Value;
                             if(memoryToMemory.Value || transferDirection.Value == TransferDirection.MemoryToPeripheral)
                             {
                                 DoTransfer();
